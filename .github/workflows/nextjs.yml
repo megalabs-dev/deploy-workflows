@@ -21,6 +21,10 @@ on:
       apps_dir:
         type: string
         default: "~/apps"
+      pull_timeout:
+        description: Số giây tối đa để server tải image. Quá thời gian thì dừng, site giữ bản cũ
+        type: number
+        default: 300
     secrets:
       SSH_HOST:
         required: true
@@ -76,11 +80,14 @@ jobs:
           GHCR_USER: ${{ github.actor }}
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           SERVICE: ${{ inputs.service }}
+          PULL_TIMEOUT: ${{ inputs.pull_timeout }}
         with:
           host: ${{ secrets.SSH_HOST }}
           username: ${{ inputs.ssh_user }}
           key: ${{ secrets.SSH_KEY }}
-          envs: GHCR_USER,GHCR_TOKEN,IMAGE,SERVICE
+          envs: GHCR_USER,GHCR_TOKEN,IMAGE,SERVICE,PULL_TIMEOUT
+          # Tải image (tối đa pull_timeout) + chờ healthy 3 phút + rollback 3 phút.
+          command_timeout: 20m
           script: |
             set -eu
             cd ${{ inputs.apps_dir }}
@@ -101,7 +108,12 @@ jobs:
             # Image đang chạy, dùng để rollback
             OLD="$(docker inspect -f '{{.Image}}' "$(docker compose ps -q "$SERVICE" 2>/dev/null)" 2>/dev/null || true)"
 
-            docker compose pull "$SERVICE"
+            # --quiet: không ghi từng dòng tiến độ tải. Mạng chậm thì dừng sau PULL_TIMEOUT giây;
+            # container cũ chưa bị đổi, nên site vẫn chạy bản cũ.
+            if ! timeout "$PULL_TIMEOUT" docker compose pull --quiet "$SERVICE"; then
+              echo "::error::Server không tải xong image trong ${PULL_TIMEOUT}s (mạng chậm hoặc lỗi registry). Site vẫn chạy bản cũ. Chạy lại workflow sau."
+              exit 1
+            fi
             docker compose up -d "$SERVICE"
             if wait_healthy; then
               echo "healthy"
